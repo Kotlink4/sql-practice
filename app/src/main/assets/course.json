@@ -1,0 +1,138 @@
+{
+  "schema": [
+    "CREATE TABLE departments (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+    "CREATE TABLE employees (id INTEGER PRIMARY KEY, name TEXT NOT NULL, dept_id INTEGER REFERENCES departments(id), salary INTEGER NOT NULL, hired_on TEXT NOT NULL)",
+    "CREATE TABLE tickets (id INTEGER PRIMARY KEY, employee_id INTEGER NOT NULL REFERENCES employees(id), status TEXT NOT NULL, priority INTEGER NOT NULL)"
+  ],
+  "sample": [
+    "INSERT INTO departments VALUES (1,'Platform'),(2,'Support'),(3,'Analytics'),(4,'Security')",
+    "INSERT INTO employees VALUES (1,'Anna',1,140000,'2023-02-01'),(2,'Boris',1,110000,'2024-06-01'),(3,'Dina',2,95000,'2024-06-01'),(4,'Ilya',2,95000,'2025-01-15'),(5,'Mira',3,130000,'2022-10-13'),(6,'Oleg',NULL,80000,'2025-05-04'),(7,'Rita',1,100000,'2023-08-20')",
+    "INSERT INTO tickets VALUES (101,1,'open',3),(102,1,'done',2),(103,2,'open',1),(104,3,'done',3),(105,3,'open',3),(106,5,'open',2),(107,6,'done',1),(108,5,'open',3)"
+  ],
+  "variation": [
+    "UPDATE employees SET salary = 84000 WHERE id = 1",
+    "UPDATE employees SET dept_id = 4 WHERE id = 2",
+    "INSERT INTO departments VALUES (5,'Operations')",
+    "INSERT INTO employees VALUES (8,'Lena',NULL,100000,'2024-02-02'),(9,'Max',4,98000,'2024-07-12'),(10,'Sofia',4,72000,'2025-02-10')",
+    "UPDATE tickets SET status = 'done' WHERE id = 105",
+    "INSERT INTO tickets VALUES (109,9,'open',3),(110,8,'open',3),(111,3,'open',3)"
+  ],
+  "exercises": [
+    {
+      "id": "select", "group": "Основы", "title": "SELECT · столбцы",
+      "note": "SELECT задаёт столбцы результата, FROM — источник. Порядок выражений в SELECT определяет порядок столбцов.",
+      "task": "Из employees выведи имя и зарплату каждого сотрудника. Столбцы: name, salary.",
+      "hint": "Перечисли нужные столбцы через запятую.",
+      "sql": "SELECT name, salary\nFROM employees;"
+    },
+    {
+      "id": "where", "group": "Основы", "title": "WHERE · условия",
+      "note": "WHERE оставляет строки, для которых условие истинно. AND требует, чтобы выполнялись оба условия.",
+      "task": "Выведи id и employee_id открытых заявок (open) с приоритетом 3.",
+      "hint": "Объедини status = 'open' и проверку priority оператором AND.",
+      "sql": "SELECT id, employee_id\nFROM tickets\nWHERE status = 'open' AND priority = 3;"
+    },
+    {
+      "id": "null", "group": "Основы", "title": "IS NULL · пропуски",
+      "note": "NULL обозначает отсутствующее значение. IS NULL проверяет его явно. Выражение = NULL не возвращает TRUE.",
+      "task": "Выведи name сотрудников, у которых нет отдела.",
+      "hint": "Проверь, что employees.dept_id содержит NULL.",
+      "sql": "SELECT name\nFROM employees\nWHERE dept_id IS NULL;"
+    },
+    {
+      "id": "distinct", "group": "Основы", "title": "DISTINCT · уникальные строки",
+      "note": "DISTINCT убирает повторы по всей строке результата.",
+      "task": "Выведи уникальные employee_id сотрудников, у которых есть открытые заявки.",
+      "hint": "Добавь DISTINCT перед employee_id и отфильтруй open.",
+      "sql": "SELECT DISTINCT employee_id\nFROM tickets\nWHERE status = 'open';"
+    },
+    {
+      "id": "limit", "group": "Основы", "title": "ORDER BY и LIMIT",
+      "note": "ORDER BY задаёт сортировку. LIMIT оставляет указанное число строк. Дополнительный столбец сортировки разрешает ничьи.",
+      "task": "Выведи name и salary трёх сотрудников с наибольшей зарплатой. Сначала большая зарплата, при равенстве — меньший id.",
+      "hint": "ORDER BY salary DESC, id ASC, затем LIMIT 3.",
+      "ordered": true,
+      "sql": "SELECT name, salary\nFROM employees\nORDER BY salary DESC, id ASC\nLIMIT 3;"
+    },
+    {
+      "id": "count", "group": "Агрегации", "title": "COUNT · подсчёт",
+      "note": "COUNT(*) считает все строки. COUNT(column) считает строки, где column не равен NULL.",
+      "task": "Верни одну строку и один столбец — число открытых заявок.",
+      "hint": "Отфильтруй по status в WHERE и выбери COUNT(*).",
+      "sql": "SELECT COUNT(*) AS open_count\nFROM tickets\nWHERE status = 'open';"
+    },
+    {
+      "id": "group", "group": "Агрегации", "title": "GROUP BY · группировка",
+      "note": "GROUP BY собирает строки с одинаковыми ключами. AVG вычисляется отдельно для каждой группы.",
+      "task": "Выведи dept_id и среднюю зарплату в отделе. Строки сотрудников без отдела исключи.",
+      "hint": "Используй WHERE dept_id IS NOT NULL перед GROUP BY.",
+      "sql": "SELECT dept_id, AVG(salary) AS avg_salary\nFROM employees\nWHERE dept_id IS NOT NULL\nGROUP BY dept_id;"
+    },
+    {
+      "id": "having", "group": "Агрегации", "title": "HAVING · фильтр групп",
+      "note": "WHERE фильтрует исходные строки. HAVING проверяет условия после группировки.",
+      "task": "Выведи employee_id и число открытых заявок только для сотрудников с двумя или более открытыми заявками.",
+      "hint": "Отфильтруй open до группировки, проверь COUNT(*) после.",
+      "sql": "SELECT employee_id, COUNT(*) AS open_count\nFROM tickets\nWHERE status = 'open'\nGROUP BY employee_id\nHAVING COUNT(*) >= 2;"
+    },
+    {
+      "id": "join", "group": "Связи", "title": "INNER JOIN · совпадения",
+      "note": "INNER JOIN оставляет пары строк, которые удовлетворяют условию ON. Для одинаковых имён столбцов используй псевдонимы таблиц.",
+      "task": "Выведи имя сотрудника и название его отдела. Сотрудников без отдела пропусти.",
+      "hint": "Соедини employees.dept_id с departments.id.",
+      "sql": "SELECT e.name, d.name AS department\nFROM employees AS e\nJOIN departments AS d ON d.id = e.dept_id;"
+    },
+    {
+      "id": "left", "group": "Связи", "title": "LEFT JOIN · все строки слева",
+      "note": "LEFT JOIN сохраняет строки левой таблицы. Для отсутствующей пары столбцы правой таблицы содержат NULL.",
+      "task": "Покажи название каждого отдела и число сотрудников в нём. Для пустых отделов верни 0.",
+      "hint": "Начни с departments. После LEFT JOIN считай COUNT(e.id), чтобы NULL не прибавлял единицу.",
+      "sql": "SELECT d.name, COUNT(e.id) AS employee_count\nFROM departments AS d\nLEFT JOIN employees AS e ON e.dept_id = d.id\nGROUP BY d.id, d.name;"
+    },
+    {
+      "id": "exists", "group": "Следующий уровень", "title": "EXISTS · наличие строк",
+      "note": "EXISTS возвращает истину, когда подзапрос находит хотя бы одну строку. Подзапрос может ссылаться на столбцы внешнего запроса.",
+      "task": "Выведи name сотрудников, у которых нет ни одной заявки.",
+      "hint": "Для каждого сотрудника проверь NOT EXISTS по tickets.employee_id.",
+      "sql": "SELECT e.name\nFROM employees AS e\nWHERE NOT EXISTS (\n  SELECT 1 FROM tickets AS t WHERE t.employee_id = e.id\n);"
+    },
+    {
+      "id": "case", "group": "Следующий уровень", "title": "CASE · значения по условию",
+      "note": "CASE возвращает результат первой ветки WHEN, условие которой истинно. ELSE задаёт значение для остальных строк.",
+      "task": "Выведи id заявки и метку: high при priority = 3 и normal в остальных случаях.",
+      "hint": "Добавь CASE WHEN priority = 3 THEN 'high' ELSE 'normal' END вторым столбцом.",
+      "sql": "SELECT id, CASE WHEN priority = 3 THEN 'high' ELSE 'normal' END AS label\nFROM tickets;"
+    },
+    {
+      "id": "with", "group": "Следующий уровень", "title": "WITH · именованный подзапрос",
+      "note": "WITH даёт имя результату подзапроса внутри одного SQL-оператора.",
+      "task": "Выведи name и salary сотрудников, которые получают больше средней зарплаты по всей компании. Попробуй вычислить среднюю в WITH.",
+      "hint": "Создай CTE с одной строкой AVG(salary), затем возьми её значение в условии WHERE.",
+      "sql": "WITH company AS (SELECT AVG(salary) AS avg_salary FROM employees)\nSELECT name, salary\nFROM employees\nWHERE salary > (SELECT avg_salary FROM company);"
+    },
+    {
+      "id": "window", "group": "Следующий уровень", "title": "ROW_NUMBER · оконная функция",
+      "note": "ROW_NUMBER нумерует строки внутри окна. PARTITION BY начинает нумерацию заново в каждой группе, а ORDER BY задаёт порядок в группе.",
+      "task": "Выведи dept_id и name сотрудника с самой высокой зарплатой в каждом непустом отделе. При равной зарплате выбирай меньший id. Сотрудников без отдела пропусти.",
+      "hint": "В подзапросе посчитай ROW_NUMBER() по отделам, затем выбери строки с номером 1.",
+      "sql": "WITH ranked AS (\n  SELECT dept_id, name, ROW_NUMBER() OVER (\n    PARTITION BY dept_id ORDER BY salary DESC, id\n  ) AS pos\n  FROM employees WHERE dept_id IS NOT NULL\n)\nSELECT dept_id, name FROM ranked WHERE pos = 1;"
+    }
+  ],
+  "reference": [
+    {
+      "group": "PostgreSQL", "title": "Схемы и типы столбцов",
+      "note": "information_schema.columns показывает метаданные видимых столбцов. Указывай и схему, и имя таблицы, чтобы различать одноимённые таблицы.",
+      "sql": "SELECT column_name, data_type\nFROM information_schema.columns\nWHERE table_schema = 'public' AND table_name = 'employees'\nORDER BY ordinal_position;"
+    },
+    {
+      "group": "PostgreSQL", "title": "EXPLAIN · план запроса",
+      "note": "EXPLAIN показывает предполагаемый план выполнения. EXPLAIN ANALYZE исполняет оператор и добавляет фактические показатели.",
+      "sql": "EXPLAIN SELECT * FROM employees WHERE id = 1;"
+    },
+    {
+      "group": "PostgreSQL", "title": "Транзакции · BEGIN и ROLLBACK",
+      "note": "BEGIN открывает транзакцию. COMMIT фиксирует её изменения, ROLLBACK отменяет. В примере изменение зарплаты проверяется внутри транзакции и затем отменяется.",
+      "sql": "BEGIN;\nUPDATE employees SET salary = salary + 5000 WHERE id = 1;\nSELECT salary FROM employees WHERE id = 1;\nROLLBACK;"
+    }
+  ]
+}
