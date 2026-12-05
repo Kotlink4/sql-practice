@@ -2,15 +2,20 @@ package ru.sqlpractice.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
+import android.content.res.Configuration;
 import android.database.sqlite.SQLiteException;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.RippleDrawable;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.OperationCanceledException;
@@ -20,6 +25,7 @@ import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
 import android.widget.EditText;
@@ -27,6 +33,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -35,28 +42,30 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.IntConsumer;
 
 public final class MainActivity extends Activity {
-    private static final int PAPER = Color.rgb(241, 244, 239);
-    private static final int INK = Color.rgb(19, 40, 35);
-    private static final int MUTED = Color.rgb(67, 87, 79);
-    private static final int GREEN = Color.rgb(23, 102, 75);
-    private static final int MINT = Color.rgb(220, 239, 226);
-    private static final int WHITE = Color.WHITE;
-    private static final int ERROR = Color.rgb(128, 45, 28);
     private static final int GAP = 12;
+    private static final int EXPORT_JSON = 1;
+    private static final int IMPORT_JSON = 2;
+    private static final int EXPORT_CSV = 3;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private SharedPreferences progress;
+    private AppearanceMode themeMode;
+    private Accent accent;
+    private Appearance palette;
     private JSONObject course;
     private JSONArray exercises;
     private SqlEngine engine;
@@ -70,15 +79,21 @@ public final class MainActivity extends Activity {
     private String searchText = "";
 
     @Override public void onCreate(Bundle state) {
-        super.onCreate(state);
         progress = getSharedPreferences("sql-practice-v1", MODE_PRIVATE);
+        themeMode = AppearanceMode.fromId(progress.getString(Appearance.THEME_KEY, "system"));
+        accent = Accent.fromId(progress.getString(Appearance.ACCENT_KEY, "green"));
+        int systemMode = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+        palette = new Appearance(themeMode, accent, systemMode == Configuration.UI_MODE_NIGHT_YES);
+        if (palette.dark) setTheme(android.R.style.Theme_Material_NoActionBar);
+        super.onCreate(state);
+        applyWindowColors();
         try {
             course = loadCourse();
             exercises = course.getJSONArray("exercises");
             engine = new SqlEngine(course);
         } catch (IOException | JSONException error) {
             page("error", "SQL Практика", false);
-            content.addView(label("Не удалось загрузить учебные материалы.", 16, ERROR, false));
+            content.addView(label("Не удалось загрузить учебные материалы.", 16, palette.error, false));
             return;
         }
         if (state != null) {
@@ -99,9 +114,28 @@ public final class MainActivity extends Activity {
                 case "reference":
                     reference();
                     return;
+                case "settings":
+                    settings();
+                    return;
+                case "updates":
+                    updateHistory();
+                    return;
             }
         }
         home();
+    }
+
+    private void applyWindowColors() {
+        getWindow().setBackgroundDrawable(new ColorDrawable(palette.page));
+        getWindow().setStatusBarColor(palette.page);
+        getWindow().setNavigationBarColor(palette.page);
+        getWindow().setNavigationBarContrastEnforced(false);
+        WindowInsetsController controller = getWindow().getInsetsController();
+        if (controller != null) {
+            int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
+            controller.setSystemBarsAppearance(palette.dark ? 0 : lightBars, lightBars);
+        }
     }
 
     @Override protected void onSaveInstanceState(Bundle out) {
@@ -143,7 +177,9 @@ public final class MainActivity extends Activity {
                 else practice(repeat);
                 break;
             case "reference":
+            case "settings":
             case "practice": home(); break;
+            case "updates": settings(); break;
             default: finish();
         }
     }
@@ -156,7 +192,7 @@ public final class MainActivity extends Activity {
         }
         screen = id;
         LinearLayout root = column();
-        root.setBackgroundColor(PAPER);
+        root.setBackgroundColor(palette.page);
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
         header.setPadding(dp(18), dp(6), dp(18), dp(6));
@@ -167,8 +203,14 @@ public final class MainActivity extends Activity {
             View space = new View(this);
             header.addView(space, new LinearLayout.LayoutParams(dp(10), 1));
         }
-        header.addView(label(title, 24, INK, true),
+        header.addView(label(title, 24, palette.text, true),
                 new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        if ("home".equals(id)) {
+            Button gear = button("⚙", false, this::settings);
+            gear.setContentDescription("Настройки");
+            gear.setTextSize(22);
+            header.addView(gear, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        }
         root.addView(header);
 
         ScrollView scroll = new ScrollView(this);
@@ -192,16 +234,16 @@ public final class MainActivity extends Activity {
             if (progress.getBoolean("solved." + id, false)) passed++;
             if (progress.getBoolean("error." + id, false)) errors++;
         }
-        LinearLayout hero = panel(GREEN);
-        add(hero, label("Учебная база · SQLite", 15, MINT, true), 0);
-        add(hero, label("Сотрудники\nи заявки", 36, WHITE, true), 8);
-        add(hero, label(passed + " из " + exercises.length() + " задач решено", 16, WHITE, false), GAP);
+        LinearLayout hero = panel(palette.filled);
+        add(hero, label("Учебная база · SQLite", 15, Color.WHITE, true), 0);
+        add(hero, label("Сотрудники\nи заявки", 36, Color.WHITE, true), 8);
+        add(hero, label(passed + " из " + exercises.length() + " задач решено", 16, Color.WHITE, false), GAP);
         android.widget.ProgressBar bar = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         bar.setMax(exercises.length());
         bar.setProgress(passed);
         bar.setContentDescription("Решено " + passed + " из " + exercises.length());
-        bar.setProgressTintList(ColorStateList.valueOf(MINT));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(Color.rgb(59, 129, 102)));
+        bar.setProgressTintList(ColorStateList.valueOf(Color.WHITE));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(palette.track));
         add(hero, bar, 8);
         add(content, hero, 0);
         add(content, button("Открыть справочник", false, this::reference), 18);
@@ -211,13 +253,211 @@ public final class MainActivity extends Activity {
         add(content, retry, GAP);
     }
 
+    private void settings() {
+        page("settings", "Настройки", true);
+        add(content, label("Оформление", 19, palette.accentText, true), 0);
+        AppearanceMode[] modes = AppearanceMode.values();
+        String[] modeNames = new String[modes.length];
+        for (int i = 0; i < modes.length; i++) modeNames[i] = modes[i].label;
+        add(content, choice("Тема приложения", themeMode.ordinal(), modeNames,
+                index -> setAppearance(Appearance.THEME_KEY, themeMode.id, modes[index].id)), GAP);
+        Accent[] accents = Accent.values();
+        String[] accentNames = new String[accents.length];
+        for (int i = 0; i < accents.length; i++) accentNames[i] = accents[i].label;
+        add(content, choice("Цвет акцента", accent.ordinal(), accentNames,
+                index -> setAppearance(Appearance.ACCENT_KEY, accent.id, accents[index].id)), GAP);
+
+        add(content, label("Перенос прогресса", 19, palette.accentText, true), 22);
+        add(content, label("Копия JSON сохраняет решения, ошибки, черновики SQL и настройки оформления.",
+                15, palette.muted, false), 6);
+        add(content, button("Сохранить копию JSON", false,
+                () -> pickFile(EXPORT_JSON, "application/json", "SqlPractice-backup.json")), GAP);
+        add(content, button("Восстановить из файла", false,
+                () -> pickFile(IMPORT_JSON, "*/*", null)), 8);
+        add(content, button("Выгрузить прогресс в CSV", false,
+                () -> pickFile(EXPORT_CSV, "text/csv", "SqlPractice-progress.csv")), 8);
+
+        add(content, label("Обновления", 19, palette.accentText, true), 22);
+        add(content, button("Версия " + installedVersion() + " · История обновлений",
+                false, this::updateHistory), GAP);
+        Button checkUpdate = button("Проверить обновления", false, null);
+        checkUpdate.setOnClickListener(v -> checkForUpdate(checkUpdate));
+        add(content, checkUpdate, 8);
+    }
+
+    private View choice(String title, int selected, String[] choices, IntConsumer changed) {
+        LinearLayout card = panel(palette.surface);
+        add(card, label(title, 15, palette.muted, true), 0);
+        Button open = button(choices[selected], false, () -> new AlertDialog.Builder(this)
+                .setTitle(title).setSingleChoiceItems(choices, selected, (dialog, index) -> {
+                    dialog.dismiss();
+                    changed.accept(index);
+                }).setNegativeButton("Отмена", null).show());
+        open.setContentDescription(title + ": " + choices[selected]);
+        add(card, open, 8);
+        return card;
+    }
+
+    private void setAppearance(String key, String previous, String next) {
+        if (previous.equals(next)) return;
+        progress.edit().putString(key, next).apply();
+        recreate();
+    }
+
+    private void pickFile(int request, String mime, String filename) {
+        Intent pick = new Intent(filename == null ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_CREATE_DOCUMENT);
+        pick.setType(mime);
+        pick.addCategory(Intent.CATEGORY_OPENABLE);
+        if (filename != null) pick.putExtra(Intent.EXTRA_TITLE, filename);
+        try {
+            startActivityForResult(pick, request);
+        } catch (ActivityNotFoundException unavailable) {
+            toast("Системный выбор файла недоступен.");
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null) return;
+        if (request != EXPORT_JSON && request != IMPORT_JSON && request != EXPORT_CSV) return;
+        Uri file = data.getData();
+        int currentPage = generation;
+        worker.execute(() -> {
+            try {
+                if (request == IMPORT_JSON) {
+                    Map<String, Object> restored;
+                    try (InputStream input = getContentResolver().openInputStream(file)) {
+                        restored = SettingsData.readBackup(input);
+                    }
+                    runOnUiThread(() -> {
+                        if (currentPage == generation) confirmBackup(restored);
+                    });
+                    return;
+                }
+                String contents = request == EXPORT_JSON ? SettingsData.exportJson(progress.getAll()) : progressCsv();
+                try (OutputStream output = getContentResolver().openOutputStream(file, "wt")) {
+                    if (output == null) throw new IOException("Missing output stream");
+                    output.write(contents.getBytes(StandardCharsets.UTF_8));
+                }
+                runOnUiThread(() -> {
+                    if (currentPage == generation) toast("Файл сохранён.");
+                });
+            } catch (IOException | JSONException | SecurityException error) {
+                runOnUiThread(() -> {
+                    if (currentPage == generation) toast(request == IMPORT_JSON
+                            ? "Файл не распознан как резервная копия SQL Практики."
+                            : "Не удалось сохранить файл.");
+                });
+            }
+        });
+    }
+
+    private void confirmBackup(Map<String, Object> restored) {
+        new AlertDialog.Builder(this).setTitle("Восстановить прогресс?")
+                .setMessage("Текущие решения, ошибки, черновики и настройки оформления будут заменены данными из файла.")
+                .setNegativeButton("Отмена", null)
+                .setPositiveButton("Восстановить", (dialog, which) -> {
+                    SharedPreferences.Editor transaction = progress.edit();
+                    for (String key : progress.getAll().keySet()) {
+                        if (SettingsData.isBackupKey(key)) transaction.remove(key);
+                    }
+                    for (Map.Entry<String, Object> entry : restored.entrySet()) {
+                        Object value = entry.getValue();
+                        if (value instanceof Boolean) transaction.putBoolean(entry.getKey(), (Boolean) value);
+                        else transaction.putString(entry.getKey(), (String) value);
+                    }
+                    transaction.apply();
+                    toast("Прогресс восстановлен.");
+                    recreate();
+                }).show();
+    }
+
+    private String progressCsv() {
+        StringBuilder csv = new StringBuilder("\ufeff");
+        SettingsData.csvRow(csv, "Тема", "Упражнение", "Решено", "Нужно повторить");
+        Map<String, ?> snapshot = progress.getAll();
+        for (int i = 0; i < exercises.length(); i++) {
+            JSONObject item = exercises.optJSONObject(i);
+            String id = item.optString("id");
+            SettingsData.csvRow(csv, item.optString("group"), item.optString("title"),
+                    Boolean.TRUE.equals(snapshot.get("solved." + id)) ? "Да" : "Нет",
+                    Boolean.TRUE.equals(snapshot.get("error." + id)) ? "Да" : "Нет");
+        }
+        return csv.toString();
+    }
+
+    private String installedVersion() {
+        try {
+            return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+        } catch (android.content.pm.PackageManager.NameNotFoundException unavailable) {
+            throw new IllegalStateException(unavailable);
+        }
+    }
+
+    private void updateHistory() {
+        page("updates", "История обновлений", true);
+        history("0.2", "Настройки оформления, резервные копии прогресса, экспорт CSV и проверка обновлений.");
+        history("0.1", "Первый выпуск. Справочник, 14 упражнений и повтор ошибок.");
+    }
+
+    private void history(String version, String description) {
+        LinearLayout card = panel(palette.surface);
+        add(card, label("Версия " + version, 19, palette.text, true), 0);
+        add(card, label(description, 15, palette.muted, false), 6);
+        add(content, card, GAP);
+    }
+
+    private void checkForUpdate(Button button) {
+        button.setEnabled(false);
+        button.setText("Проверяю…");
+        int currentPage = generation;
+        String installed = installedVersion();
+        worker.execute(() -> {
+            String version;
+            try {
+                String newest = ReleaseCheck.latestVersion();
+                version = ReleaseCheck.newer(newest, installed) ? newest : "";
+            } catch (IOException | JSONException | IllegalArgumentException unavailable) {
+                version = null;
+            }
+            String update = version;
+            runOnUiThread(() -> {
+                if (currentPage != generation) return;
+                button.setEnabled(true);
+                button.setText("Проверить обновления");
+                if (update == null) {
+                    toast("Не удалось проверить обновления.");
+                } else if (update.isEmpty()) {
+                    toast("Обновлений нет.");
+                } else {
+                    new AlertDialog.Builder(this).setTitle("Доступна версия " + update)
+                            .setMessage("Страница выпуска откроется в браузере.")
+                            .setNegativeButton("Позже", null)
+                            .setPositiveButton("Открыть GitHub", (dialog, which) -> {
+                                try {
+                                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(ReleaseCheck.page(update))));
+                                } catch (ActivityNotFoundException unavailable) {
+                                    toast("Браузер недоступен.");
+                                }
+                            }).show();
+                }
+            });
+        });
+    }
+
+    private void toast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
     private void reference() {
         page("reference", "Справочник", true);
         EditText search = new EditText(this);
         search.setSingleLine(true);
         search.setTextSize(16);
+        search.setTextColor(palette.text);
+        search.setHintTextColor(palette.muted);
         search.setPadding(dp(14), dp(10), dp(14), dp(10));
-        search.setBackground(round(WHITE, 12));
+        search.setBackground(round(palette.surface, 12));
         search.setHint("Команда, тема или пример");
         search.setContentDescription("Поиск по справочнику");
         search.setText(searchText);
@@ -245,12 +485,12 @@ public final class MainActivity extends Activity {
             String sql = item.optString("sql");
             if (!(group + " " + title + " " + note + " " + sql).toLowerCase(Locale.ROOT).contains(filter)) continue;
             if (!group.equals(lastGroup)) {
-                add(results, label(group, 19, GREEN, true), 16);
+                add(results, label(group, 19, palette.accentText, true), 16);
                 lastGroup = group;
             }
-            LinearLayout card = panel(WHITE);
-            add(card, label(title, 18, INK, true), 0);
-            add(card, label(note, 15, MUTED, false), 6);
+            LinearLayout card = panel(palette.surface);
+            add(card, label(title, 18, palette.text, true), 0);
+            add(card, label(note, 15, palette.muted, false), 6);
             add(card, code(sql), GAP);
             if (interactive) {
                 int index = i;
@@ -261,12 +501,12 @@ public final class MainActivity extends Activity {
                     exercise(index);
                 }), 8);
             } else {
-                add(card, label("Пример для PostgreSQL", 13, GREEN, true), 8);
+                add(card, label("Пример для PostgreSQL", 13, palette.accentText, true), 8);
             }
             add(results, card, GAP);
         }
         if (results.getChildCount() == 0) {
-            add(results, label("Ничего не найдено.", 16, MUTED, false), 16);
+            add(results, label("Ничего не найдено.", 16, palette.muted, false), 16);
         }
     }
 
@@ -274,7 +514,7 @@ public final class MainActivity extends Activity {
         repeat = onlyErrors;
         fromReference = false;
         page("practice", repeat ? "Повтор ошибок" : "Тренировка", true);
-        add(content, label("Запросы выполняются на учебной SQLite.", 15, MUTED, false), 0);
+        add(content, label("Запросы выполняются на учебной SQLite.", 15, palette.muted, false), 0);
         ArrayList<Integer> available = available();
         String lastGroup = "";
         for (int index : available) {
@@ -282,7 +522,7 @@ public final class MainActivity extends Activity {
             String id = item.optString("id");
             String group = item.optString("group");
             if (!group.equals(lastGroup)) {
-                add(content, label(group, 19, GREEN, true), 18);
+                add(content, label(group, 19, palette.accentText, true), 18);
                 lastGroup = group;
             }
             boolean error = progress.getBoolean("error." + id, false);
@@ -291,7 +531,7 @@ public final class MainActivity extends Activity {
             add(content, button(item.optString("title") + status, false, () -> exercise(index)), 8);
         }
         if (available.isEmpty()) {
-            add(content, label("Все ошибки отработаны.", 20, GREEN, true), 18);
+            add(content, label("Все ошибки отработаны.", 20, palette.accentText, true), 18);
         }
     }
 
@@ -310,11 +550,11 @@ public final class MainActivity extends Activity {
         String id = item.optString("id");
         String draftKey = "draft." + id;
         page("exercise", item.optString("group"), true);
-        LinearLayout card = panel(WHITE);
-        add(card, label(item.optString("title"), 22, INK, true), 0);
-        add(card, label(item.optString("task"), 17, INK, false), 8);
+        LinearLayout card = panel(palette.surface);
+        add(card, label(item.optString("title"), 22, palette.text, true), 0);
+        add(card, label(item.optString("task"), 17, palette.text, false), 8);
         String order = item.optBoolean("ordered") ? "Порядок строк проверяется." : "Порядок строк свободный.";
-        add(card, label(order + " Названия столбцов свободные.", 14, MUTED, false), 8);
+        add(card, label(order + " Названия столбцов свободные.", 14, palette.muted, false), 8);
         add(card, button("Таблицы и данные", false, this::showTables), GAP);
         add(content, card, 0);
 
@@ -328,10 +568,13 @@ public final class MainActivity extends Activity {
                 | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         editor.setMinLines(4);
         editor.setMaxLines(9);
-        editor.setFilters(new android.text.InputFilter[] { new android.text.InputFilter.LengthFilter(8000) });
-        editor.setTextColor(INK);
+        editor.setFilters(new android.text.InputFilter[] {
+                new android.text.InputFilter.LengthFilter(SettingsData.MAX_DRAFT)
+        });
+        editor.setTextColor(palette.text);
+        editor.setHintTextColor(palette.muted);
         editor.setPadding(dp(14), dp(12), dp(14), dp(12));
-        editor.setBackground(round(WHITE, 12));
+        editor.setBackground(round(palette.surface, 12));
         editor.setText(progress.getString(draftKey, ""));
         change(editor, text -> progress.edit().putString(draftKey, text).apply());
         add(content, editor, GAP);
@@ -344,8 +587,8 @@ public final class MainActivity extends Activity {
             hideKeyboard();
             progress.edit().putBoolean("error." + id, true).apply();
             feedback.removeAllViews();
-            LinearLayout answer = panel(MINT);
-            add(answer, label("Решение", 18, GREEN, true), 0);
+            LinearLayout answer = panel(palette.tinted);
+            add(answer, label("Решение", 18, palette.accentText, true), 0);
             add(answer, code(item.optString("sql")), 8);
             add(feedback, answer, 0);
             showFeedback(feedback);
@@ -372,12 +615,12 @@ public final class MainActivity extends Activity {
         hideKeyboard();
         feedback.removeAllViews();
         if (input.trim().isEmpty()) {
-            add(feedback, label("Введи SQL-запрос.", 16, ERROR, true), 0);
+            add(feedback, label("Введи SQL-запрос.", 16, palette.error, true), 0);
             return;
         }
         check.setEnabled(false);
         solution.setEnabled(false);
-        add(feedback, label("Выполняю запрос…", 16, MUTED, false), 0);
+        add(feedback, label("Выполняю запрос…", 16, palette.muted, false), 0);
         CancellationSignal signal = new CancellationSignal();
         running = signal;
         int currentPage = generation;
@@ -407,7 +650,7 @@ public final class MainActivity extends Activity {
                 String id = item.optString("id");
                 if (finalResult == null) {
                     progress.edit().putBoolean("error." + id, true).apply();
-                    add(feedback, label(finalError == null ? "Ошибка выполнения SQL." : finalError, 15, ERROR, false), 0);
+                    add(feedback, label(finalError == null ? "Ошибка выполнения SQL." : finalError, 15, palette.error, false), 0);
                     showFeedback(feedback);
                     return;
                 }
@@ -415,11 +658,11 @@ public final class MainActivity extends Activity {
                 SharedPreferences.Editor updates = progress.edit().putBoolean("error." + id, !passed);
                 if (passed) updates.putBoolean("solved." + id, true);
                 updates.apply();
-                add(feedback, label(passed ? "Верно" : finalResult.message, 17, passed ? GREEN : ERROR, true), 0);
-                add(feedback, label("Твой результат", 15, MUTED, true), GAP);
+                add(feedback, label(passed ? "Верно" : finalResult.message, 17, passed ? palette.accentText : palette.error, true), 0);
+                add(feedback, label("Твой результат", 15, palette.muted, true), GAP);
                 add(feedback, table(finalResult.actual), 6);
                 if (!passed) {
-                    add(feedback, label("Ожидаемый результат на показанных данных", 15, MUTED, true), GAP);
+                    add(feedback, label("Ожидаемый результат на показанных данных", 15, palette.muted, true), GAP);
                     add(feedback, table(finalResult.expected), 6);
                 }
                 showFeedback(feedback);
@@ -462,7 +705,7 @@ public final class MainActivity extends Activity {
         scroll.setFillViewport(true);
         LinearLayout grid = column();
         scroll.addView(grid);
-        grid.setBackground(round(WHITE, 10));
+        grid.setBackground(round(palette.surface, 10));
         int[] widths = new int[result.columns.length];
         for (int i = 0; i < widths.length; i++) {
             int chars = result.columns[i].length();
@@ -470,7 +713,7 @@ public final class MainActivity extends Activity {
             widths[i] = Math.max(82, Math.min(300, chars * 10 + 22));
         }
         LinearLayout headings = new LinearLayout(this);
-        headings.setBackgroundColor(MINT);
+        headings.setBackgroundColor(palette.tinted);
         for (int i = 0; i < widths.length; i++) cell(headings, result.columns[i], widths[i], true);
         grid.addView(headings);
         for (java.util.List<Object> row : result.rows) {
@@ -479,7 +722,7 @@ public final class MainActivity extends Activity {
             grid.addView(cells);
         }
         if (result.rows.isEmpty()) {
-            TextView empty = label("0 строк", 14, MUTED, false);
+            TextView empty = label("0 строк", 14, palette.muted, false);
             empty.setPadding(dp(10), dp(8), dp(10), dp(8));
             grid.addView(empty);
         }
@@ -494,7 +737,7 @@ public final class MainActivity extends Activity {
     }
 
     private void cell(LinearLayout line, String value, int width, boolean heading) {
-        TextView item = label(value, 14, INK, heading);
+        TextView item = label(value, 14, palette.text, heading);
         item.setTypeface(Typeface.MONOSPACE, heading ? Typeface.BOLD : Typeface.NORMAL);
         item.setPadding(dp(10), dp(7), dp(8), dp(7));
         line.addView(item, new LinearLayout.LayoutParams(dp(width), -2));
@@ -561,11 +804,11 @@ public final class MainActivity extends Activity {
     }
 
     private TextView code(String sql) {
-        TextView block = label(sql, 14, INK, false);
+        TextView block = label(sql, 14, palette.text, false);
         block.setTypeface(Typeface.MONOSPACE);
         block.setTextIsSelectable(true);
         block.setPadding(dp(11), dp(10), dp(11), dp(10));
-        block.setBackground(round(PAPER, 8));
+        block.setBackground(round(palette.page, 8));
         return block;
     }
 
@@ -576,13 +819,13 @@ public final class MainActivity extends Activity {
         button.setTextSize(16);
         button.setTextColor(new ColorStateList(
                 new int[][] {{-android.R.attr.state_enabled}, {}},
-                new int[] {MUTED, primary ? WHITE : INK}));
+                new int[] {primary ? Color.WHITE : palette.muted, primary ? Color.WHITE : palette.text}));
         button.setMinHeight(dp(48));
         button.setMinimumHeight(dp(48));
         button.setPadding(dp(12), dp(8), dp(12), dp(8));
         button.setBackground(new RippleDrawable(
-                ColorStateList.valueOf(primary ? 0x33FFFFFF : 0x2017664B),
-                round(primary ? GREEN : MINT, 12), null));
+                ColorStateList.valueOf(primary ? 0x33ffffff : (palette.accentText & 0x00ffffff) | 0x20000000),
+                round(primary ? palette.filled : palette.tinted, 12), null));
         if (action != null) button.setOnClickListener(v -> action.run());
         return button;
     }
