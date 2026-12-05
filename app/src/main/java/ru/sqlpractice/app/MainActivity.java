@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
+import android.database.SQLException;
 import android.database.sqlite.SQLiteException;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -45,6 +46,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.Executors;
@@ -61,8 +63,11 @@ public final class MainActivity extends Activity {
     private static final int EXPORT_CSV = 3;
 
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService workspaceWorker = Executors.newSingleThreadExecutor();
     private final ScheduledExecutorService timer = Executors.newSingleThreadScheduledExecutor();
     private SharedPreferences progress;
+    private SharedPreferences workspaceState;
+    private SqlWorkspace workspace;
     private AppearanceMode themeMode;
     private Accent accent;
     private Appearance palette;
@@ -112,6 +117,9 @@ public final class MainActivity extends Activity {
                     return;
                 case "reference":
                     reference();
+                    return;
+                case "sqlite":
+                    sqlite();
                     return;
                 case "settings":
                     settings();
@@ -166,6 +174,7 @@ public final class MainActivity extends Activity {
         generation++;
         if (running != null) timer.execute(running::cancel);
         worker.shutdownNow();
+        workspaceWorker.shutdownNow();
         timer.shutdown();
         super.onDestroy();
     }
@@ -193,6 +202,7 @@ public final class MainActivity extends Activity {
                 break;
             case "reference":
             case "settings":
+            case "sqlite":
             case "practice": home(); break;
             case "updates": settings(); break;
             default: finish();
@@ -264,9 +274,198 @@ public final class MainActivity extends Activity {
         add(content, hero, 0);
         add(content, button("Открыть справочник", false, this::reference), 18);
         add(content, button("Тренироваться", true, () -> practice(false)), GAP);
+        add(content, button("SQLite · Свои базы", false, this::sqlite), GAP);
         Button retry = button("Повторить ошибки · " + errors, false, () -> practice(true));
         retry.setEnabled(errors > 0);
         add(content, retry, GAP);
+    }
+
+    private void sqlite() {
+        if (workspace == null) {
+            workspace = new SqlWorkspace(this);
+            workspaceState = getSharedPreferences("sqlite-workspace", MODE_PRIVATE);
+        }
+        page("sqlite", "SQLite", true);
+        List<String> databases = workspace.databases();
+        String saved = workspaceState.getString("database", "");
+        String name = databases.isEmpty() ? "" : databases.get(0);
+        if (databases.contains(saved)) name = saved;
+        showDatabase(databases, name);
+    }
+
+    private void showDatabase(List<String> databases, String name) {
+        Button create = button("Создать базу", name.isEmpty(), this::createDatabase);
+        if (name.isEmpty()) {
+            add(content, label("Создай базу, чтобы добавлять таблицы и выполнять SQL.", 16, palette.text, false), 0);
+            add(content, create, GAP);
+            return;
+        }
+
+        Button choose = button("База: " + name + " ▾", false, () -> new AlertDialog.Builder(this)
+                .setTitle("Выбрать базу")
+                .setSingleChoiceItems(databases.toArray(new String[0]), databases.indexOf(name), (dialog, index) -> {
+                    dialog.dismiss();
+                    selectDatabase(databases.get(index));
+                })
+                .setNegativeButton("Отмена", null).show());
+        add(content, choose, 0);
+        add(content, create, 8);
+
+        String draftKey = "sql." + name;
+        EditText editor = sqlEditor("SELECT * FROM …");
+        editor.setText(workspaceState.getString(draftKey, ""));
+        change(editor, text -> workspaceState.edit().putString(draftKey, text).apply());
+        add(content, label("Одна SQL-команда за запуск", 14, palette.muted, false), GAP);
+        add(content, editor, 6);
+
+        Button run = button("Выполнить SQL", true, null);
+        Button tables = button("Показать таблицы", false, null);
+        Button table = button("Создать таблицу", false, null);
+        LinearLayout feedback = column();
+        Button[] controls = {choose, create, run, tables, table};
+        run.setOnClickListener(v -> runWorkspace(name, editor.getText().toString(), feedback, controls));
+        tables.setOnClickListener(v -> runWorkspace(name,
+                "SELECT name AS \"Таблица\" FROM sqlite_master WHERE type = 'table' "
+                        + "AND name NOT GLOB 'sqlite_*' ORDER BY name", feedback, controls));
+        table.setOnClickListener(v -> createTable(editor, sql -> runWorkspace(name, sql, feedback, controls)));
+        add(content, run, 8);
+        add(content, table, GAP);
+        add(content, tables, 8);
+        add(content, feedback, GAP);
+    }
+
+    private void selectDatabase(String name) {
+        hideKeyboard();
+        workspaceState.edit().putString("database", name).apply();
+        sqlite();
+    }
+
+    private void createDatabase() {
+        EditText name = dialogField("Имя базы", true);
+        LinearLayout form = column();
+        form.setPadding(dp(20), 0, dp(20), 0);
+        add(form, name, 0);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Создать базу SQLite")
+                .setView(form).setPositiveButton("Создать", null).setNegativeButton("Отмена", null).create();
+        dialog.show();
+        Button create = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        create.setOnClickListener(v -> {
+            String input = name.getText().toString();
+            int current = generation;
+            create.setEnabled(false);
+            dialog.setCancelable(false);
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            workspaceWorker.execute(() -> {
+                try {
+                    String database = workspace.create(input);
+                    runOnUiThread(() -> {
+                        if (current != generation) return;
+                        dialog.dismiss();
+                        selectDatabase(database);
+                    });
+                } catch (SQLException | IllegalArgumentException error) {
+                    runOnUiThread(() -> {
+                        if (current != generation) return;
+                        name.setError(workspaceError(error));
+                        create.setEnabled(true);
+                        dialog.setCancelable(true);
+                        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(true);
+                    });
+                }
+            });
+        });
+    }
+
+    private EditText dialogField(String hint, boolean singleLine) {
+        EditText field = new EditText(this);
+        field.setContentDescription(hint);
+        field.setHint(hint);
+        field.setSingleLine(singleLine);
+        field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+                | (singleLine ? 0 : InputType.TYPE_TEXT_FLAG_MULTI_LINE));
+        return field;
+    }
+
+    private void createTable(EditText editor, Change execute) {
+        LinearLayout form = column();
+        form.setPadding(dp(20), 0, dp(20), 0);
+        EditText name = dialogField("Имя таблицы", true);
+        EditText columns = dialogField("Столбцы и ограничения через запятую", false);
+        columns.setText("id INTEGER PRIMARY KEY,\nname TEXT");
+        add(form, name, 0);
+        add(form, columns, GAP);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Создать таблицу")
+                .setView(form).setPositiveButton("Создать", null).setNegativeButton("Отмена", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String table = name.getText().toString().trim();
+            String definitions = columns.getText().toString().trim();
+            if (table.isEmpty()) {
+                name.setError("Введи имя таблицы.");
+                return;
+            }
+            if (definitions.isEmpty()) {
+                columns.setError("Укажи хотя бы один столбец.");
+                return;
+            }
+            String sql = "CREATE TABLE \"" + table.replace("\"", "\"\"") + "\" (\n" + definitions + "\n);";
+            if (sql.length() > SettingsData.MAX_DRAFT) {
+                columns.setError("Сократи SQL до 8000 символов.");
+                return;
+            }
+            editor.setText(sql);
+            dialog.dismiss();
+            execute.text(sql);
+        });
+    }
+
+    private void runWorkspace(String name, String sql, LinearLayout feedback, Button[] controls) {
+        hideKeyboard();
+        for (Button control : controls) control.setEnabled(false);
+        feedback.removeAllViews();
+        add(feedback, label("Выполняется…", 15, palette.muted, false), 0);
+        int current = generation;
+        CancellationSignal signal = new CancellationSignal();
+        running = signal;
+        ScheduledFuture<?> timeout = timer.schedule(signal::cancel, 5, TimeUnit.SECONDS);
+        workspaceWorker.execute(() -> {
+            SqlWorkspace.Output output = null;
+            String failure = null;
+            try {
+                output = workspace.execute(name, sql, signal);
+            } catch (OperationCanceledException error) {
+                failure = "Запрос остановлен по тайм-ауту.";
+            } catch (SQLException | IllegalArgumentException error) {
+                failure = workspaceError(error);
+            } finally {
+                timeout.cancel(false);
+            }
+            SqlWorkspace.Output result = output;
+            String message = failure;
+            runOnUiThread(() -> {
+                if (current != generation) return;
+                running = null;
+                for (Button control : controls) control.setEnabled(true);
+                feedback.removeAllViews();
+                if (message != null) {
+                    add(feedback, label(message, 15, palette.error, false), 0);
+                } else if (result.table == null) {
+                    add(feedback, label("Команда выполнена", 15, palette.text, true), 0);
+                } else {
+                    add(feedback, table(result.table), 0);
+                    if (result.truncated) {
+                        String limit = "Показано до " + SqlWorkspace.MAX_ROWS + " строк и "
+                                + SqlWorkspace.MAX_COLUMNS + " столбцов.";
+                        add(feedback, label(limit, 14, palette.muted, false), 8);
+                    }
+                }
+                showFeedback(feedback);
+            });
+        });
+    }
+
+    private String workspaceError(Exception error) {
+        return error.getMessage() == null ? "Не удалось выполнить операцию SQLite." : error.getMessage();
     }
 
     private void settings() {
@@ -575,23 +774,7 @@ public final class MainActivity extends Activity {
         add(card, button("Таблицы и данные", false, this::showTables), GAP);
         add(content, card, 0);
 
-        EditText editor = new EditText(this);
-        editor.setContentDescription("Редактор SQL");
-        editor.setHint("SELECT …");
-        editor.setTypeface(Typeface.MONOSPACE);
-        editor.setTextSize(16);
-        editor.setGravity(Gravity.TOP | Gravity.START);
-        editor.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        editor.setMinLines(4);
-        editor.setMaxLines(9);
-        editor.setFilters(new android.text.InputFilter[] {
-                new android.text.InputFilter.LengthFilter(SettingsData.MAX_DRAFT)
-        });
-        editor.setTextColor(palette.text);
-        editor.setHintTextColor(palette.muted);
-        editor.setPadding(dp(14), dp(12), dp(14), dp(12));
-        editor.setBackground(round(palette.surface, 12));
+        EditText editor = sqlEditor("SELECT …");
         editor.setText(progress.getString(draftKey, ""));
         change(editor, text -> progress.edit().putString(draftKey, text).apply());
         add(content, editor, GAP);
@@ -769,6 +952,24 @@ public final class MainActivity extends Activity {
     }
 
     private interface Change { void text(String value); }
+
+    private EditText sqlEditor(String hint) {
+        EditText editor = dialogField(hint, false);
+        editor.setContentDescription("Редактор SQL");
+        editor.setTypeface(Typeface.MONOSPACE);
+        editor.setTextSize(16);
+        editor.setGravity(Gravity.TOP | Gravity.START);
+        editor.setMinLines(4);
+        editor.setMaxLines(9);
+        editor.setFilters(new android.text.InputFilter[] {
+                new android.text.InputFilter.LengthFilter(SettingsData.MAX_DRAFT)
+        });
+        editor.setTextColor(palette.text);
+        editor.setHintTextColor(palette.muted);
+        editor.setPadding(dp(14), dp(12), dp(14), dp(12));
+        editor.setBackground(round(palette.surface, 12));
+        return editor;
+    }
 
     private void change(EditText field, Change action) {
         field.addTextChangedListener(new TextWatcher() {
