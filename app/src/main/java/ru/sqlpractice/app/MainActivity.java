@@ -86,7 +86,6 @@ public final class MainActivity extends Activity {
         palette = new Appearance(themeMode, accent, systemMode == Configuration.UI_MODE_NIGHT_YES);
         if (palette.dark) setTheme(android.R.style.Theme_Material_NoActionBar);
         super.onCreate(state);
-        applyWindowColors();
         try {
             course = loadCourse();
             exercises = course.getJSONArray("exercises");
@@ -125,12 +124,28 @@ public final class MainActivity extends Activity {
         home();
     }
 
-    private void applyWindowColors() {
+    private void applyWindowColors(View root) {
         getWindow().setBackgroundDrawable(new ColorDrawable(palette.page));
         getWindow().setStatusBarColor(palette.page);
         getWindow().setNavigationBarColor(palette.page);
         getWindow().setNavigationBarContrastEnforced(false);
-        WindowInsetsController controller = getWindow().getInsetsController();
+
+        if (root.isAttachedToWindow()) {
+            applyBarIcons(root);
+            return;
+        }
+        root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                view.removeOnAttachStateChangeListener(this);
+                applyBarIcons(view);
+            }
+
+            @Override public void onViewDetachedFromWindow(View view) {}
+        });
+    }
+
+    private void applyBarIcons(View root) {
+        WindowInsetsController controller = root.getWindowInsetsController();
         if (controller != null) {
             int lightBars = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
                     | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
@@ -222,6 +237,7 @@ public final class MainActivity extends Activity {
         scroll.addView(content);
         root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
+        applyWindowColors(root);
         content.requestFocus();
     }
 
@@ -396,6 +412,7 @@ public final class MainActivity extends Activity {
 
     private void updateHistory() {
         page("updates", "История обновлений", true);
+        history("0.2.1", "Исправлено падение приложения при запуске.");
         history("0.2", "Настройки оформления, резервные копии прогресса, экспорт CSV и проверка обновлений.");
         history("0.1", "Первый выпуск. Справочник, 14 упражнений и повтор ошибок.");
     }
